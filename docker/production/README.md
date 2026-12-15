@@ -54,9 +54,8 @@ The image runs in one of two database modes:
 ```
 docker/production/
 ├── Dockerfile          # single-stage image definition
-├── .dockerignore       # build-context exclusions
 ├── build-install.sh    # build-time install — migrates, seeds, bakes the MySQL data dir
-├── entrypoint.sh       # runtime — applies env overrides, refreshes caches, starts Supervisor
+├── entrypoint.sh       # runtime — applies env overrides, bootstraps the database, starts Supervisor
 ├── mysql-init.sql      # creates the internal `aureus` database and user
 ├── nginx.conf          # virtual host
 ├── php.ini             # PHP / OPcache tuning
@@ -64,6 +63,10 @@ docker/production/
 ├── supervisord.conf    # process definitions
 └── README.md           # this file
 ```
+
+The build context is the **repository root**; the Dockerfile lives in
+`docker/production/` and copies its helper files from there. A root
+`.dockerignore` keeps the context small.
 
 The application source is fetched with `git clone` during the build, so the
 image always builds **committed** code. Releases are automated via
@@ -87,18 +90,22 @@ Then open <http://localhost>. To use a different host port, change `-p`, e.g.
 
 ## Building the image
 
-The build context is the `docker/production/` directory. Build from the
-repository root:
+The build context is the **repository root** and the Dockerfile lives in
+`docker/production/`. Build from the repository root:
 
 ```bash
 # default — clones aureuserp/aureuserp @ master
-docker build -t aureuserp:latest docker/production
+docker build -f docker/production/Dockerfile -t aureuserp:latest .
 
 # a specific branch or tag
-docker build -t aureuserp:1.0.0 \
+docker build -f docker/production/Dockerfile -t aureuserp:1.0.0 \
   --build-arg APP_REF=v1.0.0 \
-  docker/production
+  .
 ```
+
+> The build context must be the repository root (`.`). The Dockerfile copies its
+> helper files from `docker/production/`, so passing `docker/production` as the
+> context fails with `"/entrypoint.sh": not found`.
 
 The build clones the repo, installs Composer dependencies, compiles front-end
 assets, and installs the ERP — it takes several minutes.
@@ -111,9 +118,14 @@ assets, and installs the ERP — it takes several minutes.
 | `REPO_URL` | `https://github.com/aureuserp/aureuserp.git` | Repository to clone |
 | `PHP_VERSION` | `8.4` | PHP version |
 | `NODE_VERSION` | `22` | Node.js version (used only to compile assets) |
-| `ADMIN_NAME` | `Administrator` | Admin account name created at install |
-| `ADMIN_EMAIL` | `admin@example.com` | Admin account email created at install |
-| `ADMIN_PASSWORD` | `password` | Admin account password created at install |
+| `ADMIN_NAME` | `Administrator` | Admin account name created at install (internal MySQL) |
+| `ADMIN_EMAIL` | `admin@example.com` | Admin account email created at install (internal MySQL) |
+| `ADMIN_PASSWORD` | `password` | Admin account password created at install (internal MySQL) |
+
+> The `ADMIN_*` build arguments only apply to the **internal** MySQL data set
+> baked into the image. When `DB_HOST` points to an external database, the
+> admin account is created at **runtime** instead — see
+> [Runtime variables](#runtime-variables).
 
 ## Running the container
 
@@ -167,7 +179,7 @@ See [Build arguments](#build-arguments) above — `APP_REF`, `REPO_URL`,
 | `APP_DEBUG` | `false` | Detailed error pages when `true` — keep `false` in production |
 | `APP_NAME` | `AureusERP` | Application name |
 | `APP_URL` | `http://localhost` | Public base URL |
-| `APP_KEY` | _baked_ | Encryption key — override to pin a stable key |
+| `APP_KEY` | _baked_ | Encryption key — see [APP_KEY](#app_key) |
 | `APP_LOCALE` | `en` | Default locale |
 | `APP_CURRENCY` | `USD` | Default currency |
 | `APP_TIMEZONE` | `UTC` | Application timezone |
@@ -176,6 +188,70 @@ See [Build arguments](#build-arguments) above — `APP_REF`, `REPO_URL`,
 | `DB_DATABASE` | `aureus` | Database name |
 | `DB_USERNAME` | `aureus` | Database user |
 | `DB_PASSWORD` | `aureus` | Database password |
+| `ADMIN_NAME` | `Administrator` | Admin name, used when an **external** database is installed at startup |
+| `ADMIN_EMAIL` | `admin@example.com` | Admin email, used when an **external** database is installed at startup |
+| `ADMIN_PASSWORD` | _none_ | Admin password (min. 8 chars), **required** when an external database is installed at startup |
+| `ADMIN_COUNTRY` | _none_ | Country code used to derive the default currency (e.g. `FR`) |
+| `ADMIN_CURRENCY` | _none_ | Currency ISO code for the default company (e.g. `EUR`) |
+
+### APP_KEY
+
+`APP_KEY` must be a **base64 encoded 32 byte key**. Anything else — an empty
+value, a placeholder such as `build`, a bare base64 string without the
+`base64:` prefix, a hex string or a quoted value — makes every request fail
+with `Unsupported cipher or incorrect key length`.
+
+```bash
+# generate a valid key
+docker run --rm aureusphp84:latest php artisan key:generate --show
+# base64:HPz4n2q/x/QGkuTpQskM63yh6miVT7qcf4C2GTwjLWY=
+```
+
+The container **refuses to start** when `APP_KEY` is set but invalid, instead of
+serving 500 errors. When `APP_KEY` is not set at all, the key baked into the
+image is used — but that key changes on every rebuild, so pin your own in
+production.
+
+> Changing `APP_KEY` invalidates existing cookies and sessions: users are
+> logged out.
+
+## Deploying with Dokploy
+
+| Setting | Value |
+|---|---|
+| Build Type | `Dockerfile` |
+| Dockerfile Path | `docker/production/Dockerfile` |
+| Docker Context Path | `.` (repository root) |
+
+**Build arguments** (Environment tab → *Build Time Arguments*):
+
+| Argument | Value |
+|---|---|
+| `REPO_URL` | `https://github.com/<your-fork>.git` |
+| `APP_REF` | the branch or tag to deploy |
+
+> Without `REPO_URL`, the image clones the **upstream** `aureuserp/aureuserp`
+> repository, not your fork.
+
+**Runtime environment variables**:
+
+| Variable | Value |
+|---|---|
+| `APP_KEY` | a valid `base64:` key (see [APP_KEY](#app_key)) |
+| `APP_ENV` | `production` |
+| `APP_DEBUG` | `false` |
+| `APP_URL` | `https://your-domain.tld` |
+| `DB_HOST` | `127.0.0.1` for the internal database, or the host of your MySQL service |
+| `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | matching your database |
+| `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | admin account, required the first time an **external** database is installed |
+| `ADMIN_COUNTRY`, `ADMIN_CURRENCY` | optional, defaults the company country and currency |
+
+**Volumes**: mount a persistent volume on `/var/www/aureuserp/storage`. When you
+use the internal database, also mount `/var/lib/mysql`; when you use an
+external database, make sure that database service persists its own data.
+
+With an external database, the container installs the ERP automatically on the
+first start — see [Database modes](#database-modes).
 
 ## HTTP vs HTTPS
 
@@ -226,8 +302,49 @@ GRANT ALL PRIVILEGES ON aureus.* TO 'aureus'@'%';
 FLUSH PRIVILEGES;
 ```
 
-An external database is **not pre-installed**. Run the installer against it once
-(`APP_ENV` is overridden so the production guard does not block the migrations):
+An external database is **not pre-installed** — the image only ships a ready to
+use internal MySQL data directory. The container detects an empty database and
+installs the ERP automatically on the first start.
+
+Provide the admin account through the environment, otherwise the container
+refuses to start with a clear error message:
+
+```bash
+docker run -d --name aureuserp -p 80:80 \
+  -v aureus-storage:/var/www/aureuserp/storage \
+  -e DB_HOST=db.example.com \
+  -e DB_PORT=3306 \
+  -e DB_DATABASE=aureus \
+  -e DB_USERNAME=aureus \
+  -e DB_PASSWORD=a-strong-password \
+  -e APP_KEY='base64:HPz4n2q/x/QGkuTpQskM63yh6miVT7qcf4C2GTwjLWY=' \
+  -e APP_URL=https://erp.example.com \
+  -e ADMIN_NAME=Administrator \
+  -e ADMIN_EMAIL=admin@example.com \
+  -e ADMIN_PASSWORD=a-strong-password \
+  aureuserp:latest
+```
+
+The startup log tells you what happened:
+
+```
+[aureus-entrypoint] Mode: EXTERNAL MySQL (db.example.com:3306)
+[aureus-entrypoint] External MySQL is reachable.
+[aureus-entrypoint] Empty database detected: installing AureusERP (migrations, seeders, admin user)...
+[aureus-entrypoint] AureusERP installation completed.
+```
+
+On subsequent starts the database is detected as initialised and only the
+pending migrations are applied:
+
+```
+[aureus-entrypoint] External database is already initialised.
+[aureus-entrypoint] Applying pending migrations...
+```
+
+To install manually (for example to create another admin account), run the
+installer yourself (`APP_ENV` is overridden so the production guard does not
+block the migrations):
 
 ```bash
 docker exec -e APP_ENV=local aureuserp \
@@ -261,11 +378,16 @@ is baked into the image, so the container boots instantly with no setup.
 **Run time** (`entrypoint.sh`):
 
 1. Detects internal vs. external database mode from `DB_HOST`.
-2. Applies environment overrides (`APP_*`, `DB_*`) to `.env`.
-3. In external mode, waits for the external database.
-4. Caches config and views; leaves routes dynamic (AureusERP registers plugin
+2. Validates `APP_KEY` — an invalid key aborts the start with a clear message
+   instead of failing every request.
+3. Applies environment overrides (`APP_*`, `DB_*`) to `.env`.
+4. In external mode, waits for the external database.
+5. In external mode, inspects the database: an empty database is installed
+   (migrations, seeders, roles, admin user), an initialised one only gets the
+   pending migrations.
+6. Caches config and views; leaves routes dynamic (AureusERP registers plugin
    routes from the database, so route caching is intentionally not used).
-5. Hands off to Supervisor, which starts `mysql`, `php-fpm`, `nginx`, the queue
+7. Hands off to Supervisor, which starts `mysql`, `php-fpm`, `nginx`, the queue
    worker and the scheduler.
 
 ## Multi-architecture
@@ -279,7 +401,8 @@ To build a multi-arch image yourself:
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t webkul/aureuserp:latest --push docker/production
+  -f docker/production/Dockerfile \
+  -t webkul/aureuserp:latest --push .
 ```
 
 A multi-arch image must be pushed to a registry — the local Docker daemon cannot

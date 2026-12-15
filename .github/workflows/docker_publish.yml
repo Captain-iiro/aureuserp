@@ -17,7 +17,8 @@ on:
 
 env:
   IMAGE_NAME: webkul/aureuserp
-  BUILD_CONTEXT: docker/production
+  BUILD_CONTEXT: .
+  DOCKERFILE: docker/production/Dockerfile
 
 jobs:
   publish:
@@ -86,7 +87,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: ${{ env.BUILD_CONTEXT }}
-          file: ${{ env.BUILD_CONTEXT }}/Dockerfile
+          file: ${{ env.DOCKERFILE }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
