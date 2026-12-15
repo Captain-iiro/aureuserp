@@ -17,7 +17,7 @@ on:
 
 env:
   IMAGE_NAME: webkul/aureuserp
-  BUILD_CONTEXT: .
+  BUILD_CONTEXT: docker/production
   DOCKERFILE: docker/production/Dockerfile
 
 jobs:

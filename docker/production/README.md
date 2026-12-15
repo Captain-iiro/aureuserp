@@ -64,9 +64,10 @@ docker/production/
 └── README.md           # this file
 ```
 
-The build context is the **repository root**; the Dockerfile lives in
-`docker/production/` and copies its helper files from there. A root
-`.dockerignore` keeps the context small.
+The Dockerfile is **independent of the build context**: it copies its helper
+files from the checkout it clones during the build, so it works with any
+context. A root `.dockerignore` keeps the context small when the repository
+root is used.
 
 The application source is fetched with `git clone` during the build, so the
 image always builds **committed** code. Releases are automated via
@@ -90,25 +91,27 @@ Then open <http://localhost>. To use a different host port, change `-p`, e.g.
 
 ## Building the image
 
-The build context is the **repository root** and the Dockerfile lives in
-`docker/production/`. Build from the repository root:
+The Dockerfile lives in `docker/production/` and is **independent of the build
+context**: it fetches its helper files from the checkout it clones, never from
+the build context. Any context works — the repository root, `docker/production/`
+or an empty directory.
 
 ```bash
 # default — clones aureuserp/aureuserp @ master
-docker build -f docker/production/Dockerfile -t aureuserp:latest .
+docker build -f docker/production/Dockerfile -t aureuserp:latest docker/production
 
 # a specific branch or tag
 docker build -f docker/production/Dockerfile -t aureuserp:1.0.0 \
   --build-arg APP_REF=v1.0.0 \
-  .
+  docker/production
 ```
-
-> The build context must be the repository root (`.`). The Dockerfile copies its
-> helper files from `docker/production/`, so passing `docker/production` as the
-> context fails with `"/entrypoint.sh": not found`.
 
 The build clones the repo, installs Composer dependencies, compiles front-end
 assets, and installs the ERP — it takes several minutes.
+
+> The helper files (`entrypoint.sh`, `nginx.conf`, `php.ini`, …) are copied
+> from the **cloned checkout**, so the image always ships the files of the
+> repository it builds from — not the ones of the build context.
 
 ### Build arguments
 
@@ -220,8 +223,14 @@ production.
 | Setting | Value |
 |---|---|
 | Build Type | `Dockerfile` |
-| Dockerfile Path | `docker/production/Dockerfile` |
-| Docker Context Path | `.` (repository root) |
+| Docker File | `docker/production/Dockerfile` |
+| Docker Context Path | `.` — or leave it empty |
+
+> **Docker Context Path must be a directory**, not a file: Dokploy runs
+> `cd <context>` before the build. Putting `docker/production/Dockerfile` there
+> fails with `The path ... does not exist`. Since the Dockerfile does not read
+> anything from the context, `.` and `docker/production` both work — but `.` is
+> the recommended value.
 
 **Build arguments** (Environment tab → *Build Time Arguments*):
 
@@ -231,7 +240,9 @@ production.
 | `APP_REF` | the branch or tag to deploy |
 
 > Without `REPO_URL`, the image clones the **upstream** `aureuserp/aureuserp`
-> repository, not your fork.
+> repository, not your fork. The clone also provides the helper files the
+> Dockerfile installs, so `REPO_URL` and `APP_REF` decide which version of the
+> image you get.
 
 **Runtime environment variables**:
 
@@ -402,7 +413,7 @@ To build a multi-arch image yourself:
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 \
   -f docker/production/Dockerfile \
-  -t webkul/aureuserp:latest --push .
+  -t webkul/aureuserp:latest --push docker/production
 ```
 
 A multi-arch image must be pushed to a registry — the local Docker daemon cannot

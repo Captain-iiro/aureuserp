@@ -99,9 +99,13 @@ RUN npm ci --no-audit --no-fund \
     && php artisan filament:assets \
     && php artisan vendor:publish --tag=laravel-assets --force --ansi
 
-COPY docker/production/mysql-init.sql /docker-entrypoint-initdb.d/init.sql
-COPY docker/production/build-install.sh /tmp/build-install.sh
-RUN chmod +x /tmp/build-install.sh \
+# The helper files are taken from the checkout cloned above, not from the build
+# context. That keeps the image buildable whatever the build context is (the
+# repository root, docker/production/, or an empty directory).
+RUN mkdir -p /docker-entrypoint-initdb.d \
+    && cp docker/production/mysql-init.sql /docker-entrypoint-initdb.d/init.sql \
+    && cp docker/production/build-install.sh /tmp/build-install.sh \
+    && chmod +x /tmp/build-install.sh \
     && ADMIN_NAME="${ADMIN_NAME}" \
        ADMIN_EMAIL="${ADMIN_EMAIL}" \
        ADMIN_PASSWORD="${ADMIN_PASSWORD}" \
@@ -110,14 +114,18 @@ RUN chmod +x /tmp/build-install.sh \
 
 RUN sed -i 's/^APP_ENV=.*/APP_ENV=production/' .env
 
-COPY docker/production/php.ini /etc/php/${PHP_VERSION}/fpm/conf.d/99-aureus.ini
-COPY docker/production/php.ini /etc/php/${PHP_VERSION}/cli/conf.d/99-aureus.ini
-COPY docker/production/php-fpm.conf /etc/php/${PHP_VERSION}/fpm/pool.d/www.conf
+RUN mkdir -p /etc/php/${PHP_VERSION}/fpm/conf.d /etc/php/${PHP_VERSION}/cli/conf.d \
+       /etc/php/${PHP_VERSION}/fpm/pool.d \
+    && cp docker/production/php.ini /etc/php/${PHP_VERSION}/fpm/conf.d/99-aureus.ini \
+    && cp docker/production/php.ini /etc/php/${PHP_VERSION}/cli/conf.d/99-aureus.ini \
+    && cp docker/production/php-fpm.conf /etc/php/${PHP_VERSION}/fpm/pool.d/www.conf
 
-RUN rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf
-COPY docker/production/nginx.conf /etc/nginx/conf.d/aureus.conf
+RUN rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf \
+    && mkdir -p /etc/nginx/conf.d \
+    && cp docker/production/nginx.conf /etc/nginx/conf.d/aureus.conf
 
-COPY docker/production/supervisord.conf /etc/supervisor/conf.d/aureus.conf
+RUN mkdir -p /etc/supervisor/conf.d \
+    && cp docker/production/supervisord.conf /etc/supervisor/conf.d/aureus.conf
 
 RUN mkdir -p /run/php /var/log/supervisor /var/log/aureus
 
@@ -125,8 +133,8 @@ RUN chown -R www-data:www-data /var/www/aureuserp /var/log/aureus \
     && chmod -R 775 storage bootstrap/cache \
     && find storage bootstrap/cache -type d -exec chmod g+s {} +
 
-COPY docker/production/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+RUN cp docker/production/entrypoint.sh /usr/local/bin/entrypoint.sh \
+    && chmod +x /usr/local/bin/entrypoint.sh
 
 RUN apt-get purge -y git nodejs \
     && apt-get autoremove -y \
